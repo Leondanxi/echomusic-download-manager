@@ -1,0 +1,37 @@
+{
+  "name": "echo-download-manager",
+  "private": true,
+  "version": "1.0.0",
+  "description": "EchoMusic 插件：多音质下载管理 + 自算 FFT 的音质核验与同曲多版本对比",
+  "type": "module",
+  "license": "MIT",
+  "main": "src/index.js",
+  "keywords": [
+    "echomusic",
+    "plugin",
+    "music",
+    "download",
+    "flac",
+    "spectrogram",
+    "fft"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leondanxi/echomusic-download-manager.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Leondanxi/echomusic-download-manager/issues"
+  },
+  "homepage": "https://github.com/Leondanxi/echomusic-download-manager#readme",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node harness.mjs",
+    "verify": "node build.mjs && node harness.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "esbuild": "^0.25.10",
+    "jsdom": "^25.0.1",
+    "vue": "^3.5.13"
+  }
+}
