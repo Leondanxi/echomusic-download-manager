@@ -1,0 +1,316 @@
+/**
+ * 音质核验 / 删除记录 的动作集合。
+ *
+ * 从 index.js 抽出来的原因：入口文件应该只做"接线"（构造依赖、注册 UI），
+ * 而这五个动作带完整业务规则（选源、降级、对比、删文件），放在入口里会让
+ * 注册代码被业务细节淹没。
+ */
+
+import { QUALITY_BY_ID } from "./constants.js";
+import { saveCsv, saveDataUrl, safeName } from "./exporter.js";
+import { VERDICT_LABEL } from "./screening.js";
+import { fingerprintOf, normalizeTrack } from "./fingerprint.js";
+import { fileSize } from "./pluginfs.js";
+import { formatBytes } from "./util.js";
+
+export function createSpectrumActions({ ctx, ui, store, directories, analyzer }) {
+  /** 当前播放曲目（currentTrack 可能是 computed ref，也可能是裸值） */
+  const readCurrentTrack = () => {
+    const raw = ctx.player?.currentTrack;
+    const value = raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
+    return value && typeof value === "object" ? value : null;
+  };
+
+  /** 多版本对比：同一首歌在本地的不同音质，画到同一坐标系 */
+  const runCompare = async (track, exactFp) => {
+    ui.spectrum.mode = "compare";
+    ui.spectrum.loading = true;
+    ui.spectrum.error = "";
+    ui.spectrum.progress = "准备中…";
+    ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], error: "" };
+
+    // 优先用记录里现成的 fp：从行字段重建可能因为类型/命名差异得到另一个值
+    const fp = exactFp || (track ? fingerprintOf(track) : "");
+    // 注意：getMany 返回内存索引对象（camelCase: relPath/directoryId），
+    // 不是数据库行（snake_case）。两种写法都要接受。
+    const records = fp
+      ? store.getMany(fp).filter((rec) => (rec.relPath || rec.rel_path) && rec.status !== "invalid")
+      : [];
+    if (records.length < 2) {
+      ui.spectrum.loading = false;
+      ui.spectrum.error =
+        records.length === 1
+          ? "这首歌本地只有一个音质，无法对比。先用不同音质各下载一次再来。"
+          : "这首歌在本地的记录不足两个：请先用不同音质各下载一次。";
+      return;
+    }
+
+    try {
+      const result = await analyzer.compareRecords(records, (message) => {
+        ui.spectrum.progress = message || "分析中…";
+      });
+      ui.spectrum.compare = {
+        ready: true,
+        imageUrl: result.imageUrl,
+        versions: result.versions,
+        alignLoudness: result.alignLoudness,
+        error: "",
+      };
+    } catch (error) {
+      ui.spectrum.error = error?.message || "对比分析失败";
+    } finally {
+      ui.spectrum.loading = false;
+    }
+  };
+
+  const runSpectrum = async (mode, options = {}) => {
+    const target = mode || ui.spectrum.mode || "best";
+    ui.spectrum.mode = target;
+    ui.spectrum.loading = true;
+    ui.spectrum.error = "";
+    ui.spectrum.result = null;
+    ui.spectrum.progress = "准备中…";
+
+    const track = options.track || normalizeTrack(readCurrentTrack());
+    if (!track) {
+      ui.spectrum.loading = false;
+      ui.spectrum.error = "没有正在播放的歌曲";
+      return;
+    }
+    if (target === "compare") {
+      await runCompare(track);
+      return;
+    }
+    try {
+      const result = await analyzer.analyze(
+        track,
+        ({ done, total, band }) => {
+          ui.spectrum.progress = `分析中 ${done}/${total}${band ? ` · ${band}` : ""}`;
+        },
+        { mode: target, input: options.input },
+      );
+      ui.spectrum.result = result;
+      ui.spectrum.view = "bars";
+    } catch (error) {
+      ui.spectrum.error = error?.message || "分析失败";
+    } finally {
+      ui.spectrum.loading = false;
+    }
+  };
+
+  /** 对下载列表里的某条记录直接核验：不经过播放器，本机播放链路不完善也能用 */
+  const analyzeRow = async (row) => {
+    ui.spectrum.open = true;
+    ui.spectrum.view = "bars";
+    ui.spectrum.mode = "local";
+
+    const dir = directories.findAvailable(row?.directory_id);
+    const abs = dir && row?.rel_path ? directories.absolutePathOf(dir, row.rel_path) : "";
+    if (!abs) {
+      ui.spectrum.loading = false;
+      ui.spectrum.result = null;
+      ui.spectrum.progress = "";
+      ui.spectrum.error = "找不到这条记录的保存位置：目录授权可能已失效，请重新授权目录后再试。";
+      return;
+    }
+
+    // 先确认文件真在：被手动删掉时要给出明确原因，而不是让 ffmpeg 静默失败
+    const size = await fileSize(ctx, abs);
+    if (!size) {
+      ui.spectrum.loading = false;
+      ui.spectrum.result = null;
+      ui.spectrum.progress = "";
+      ui.spectrum.error = `文件已不存在：${row.rel_path}。可能被移动或删除了，可以点「重新下载」重新获取。`;
+      return;
+    }
+
+    await runSpectrum("local", {
+      input: {
+        kind: "file",
+        path: abs,
+        quality: row.quality || "",
+        source: "local",
+        label: "下载列表中的文件",
+        detail: `${QUALITY_BY_ID[row.quality]?.label || row.quality || "未标注音质"} · ${formatBytes(size)}`,
+        relPath: row.rel_path,
+      },
+      track: {
+        hash: row.hash,
+        mixSongId: row.mix_song_id,
+        albumAudioId: row.album_audio_id,
+        albumId: row.album_id,
+        title: row.title,
+        artist: row.artist,
+        album: row.album,
+        duration: row.duration,
+      },
+    });
+  };
+
+  /** 删除某条记录：勾选时连文件与歌词一起删，否则只摘掉索引 */
+  const deleteRow = async (row, removeFile = false) => {
+    if (!row?.fp) throw new Error("这条记录缺少指纹，无法删除");
+    if (removeFile) {
+      const dir = directories.findAvailable(row.directory_id);
+      if (dir) {
+        const targets = [row.rel_path, row.lyric_path].filter(Boolean);
+        for (const relPath of targets) {
+          try {
+            await ctx.fs.deleteFile({ kind: "directory-file", directoryId: dir.id, relativePath: relPath });
+          } catch (error) {
+            // 文件本来就不在：视为已完成，继续删索引
+            const code = error?.code || "";
+            if (code === "FILE_MISSING" || /NOT_FOUND|ENOENT/i.test(`${code} ${error?.message || ""}`)) continue;
+            const name = relPath.split(/[\\/]/).pop();
+            throw new Error(
+              `删除文件失败（${name}）：${error?.message || code || "未知原因"}。` +
+                "可能正被其他程序占用；可以取消勾选「同时删除本地文件」后只移除索引。",
+            );
+          }
+        }
+      }
+    }
+    await store.remove(row.fp, row.quality);
+  };
+
+  const openSpectrum = async () => {
+    const track = normalizeTrack(readCurrentTrack());
+    if (!track) {
+      ctx.toast?.info?.("先播放一首歌，再点「音质核验」");
+      return;
+    }
+    ui.spectrum.open = true;
+    ui.spectrum.view = "bars";
+    ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], error: "" };
+    await runSpectrum(ui.spectrum.mode || "best");
+  };
+
+  /** 整库核验：逐条跑，进度可见，可中途取消 */
+  const scanLibrary = async () => {
+    ui.scan = { open: true, running: true, cancel: false, done: 0, total: 0, items: [], error: "" };
+    const rows = (await store.list({ limit: 1000 })).rows.filter(
+      (row) => row.rel_path && row.status !== "invalid",
+    );
+    ui.scan.total = rows.length;
+    if (!rows.length) {
+      ui.scan.running = false;
+      ui.scan.error = "索引里还没有可核验的文件，先下载几首吧。";
+      return;
+    }
+
+    for (const row of rows) {
+      if (ui.scan.cancel) break;
+      const dir = directories.findAvailable(row.directory_id);
+      const abs = dir ? directories.absolutePathOf(dir, row.rel_path) : "";
+      const base = {
+        title: row.title || "未知歌曲",
+        quality: row.quality,
+        relPath: row.rel_path,
+        bytes: Number(row.bytes || 0),
+      };
+      try {
+        if (!abs) throw new Error("目录授权已失效");
+        const info = await analyzer.inspectFile({ path: abs, quality: row.quality, duration: row.duration });
+        ui.scan.items.push({
+          ...base,
+          ok: true,
+          declaredText: info.declaredText,
+          verdict: info.screening.verdict,
+          verdictLabel: VERDICT_LABEL[info.screening.verdict] || info.screening.verdict,
+          note: info.screening.note,
+          bandwidth: info.summary.bandwidth,
+          cacheHit: info.cacheHit,
+        });
+      } catch (error) {
+        ui.scan.items.push({ ...base, ok: false, error: error?.message || String(error) });
+      }
+      ui.scan.done += 1;
+    }
+    ui.scan.running = false;
+  };
+
+  const exportActions = {
+    exportImage(result, title) {
+      try {
+        saveDataUrl(`${safeName(title)}-频谱.png`, result?.imageUrl);
+        ctx.toast?.success?.("图片已保存到下载目录");
+      } catch (error) {
+        ctx.toast?.warning?.(error?.message || "导出失败");
+      }
+    },
+    exportCompare(compare, title) {
+      const versions = compare?.versions || [];
+      if (!versions.length) return;
+      saveCsv(
+        `${safeName(title)}-对比.csv`,
+        ["音质", "体积(MB)", "声明规格", "筛查结论", "有效带宽(kHz)", "高频落差(dB)", "响度补偿(dB)", "文件"],
+        versions.map((v) => [
+          v.qualityLabel || v.quality,
+          (v.bytes / 1048576).toFixed(1),
+          v.declaredText || "未知",
+          VERDICT_LABEL[v.screening?.verdict] || "—",
+          (v.bandwidth / 1000).toFixed(1),
+          v.tilt === null || v.tilt === undefined ? "" : v.tilt.toFixed(1),
+          (v.loudnessShift || 0).toFixed(1),
+          v.relPath || "",
+        ]),
+      );
+    },
+    exportScan() {
+      const items = ui.scan?.items || [];
+      if (!items.length) return;
+      saveCsv(
+        "全库核验.csv",
+        ["歌曲", "音质", "体积(MB)", "声明规格", "筛查结论", "有效带宽(kHz)", "说明", "文件"],
+        items.map((it) => [
+          it.title,
+          QUALITY_BY_ID[it.quality]?.label || it.quality || "",
+          (it.bytes / 1048576).toFixed(1),
+          it.declaredText || "",
+          it.ok ? VERDICT_LABEL[it.verdict] || it.verdict : "无法分析",
+          it.ok ? (it.bandwidth / 1000).toFixed(1) : "",
+          it.ok ? it.note : it.error,
+          it.relPath,
+        ]),
+      );
+    },
+  };
+
+  return {
+    ...exportActions,
+    openSpectrum,
+    scanLibrary,
+    closeScan: () => {
+      ui.scan.open = false;
+      ui.scan.cancel = true;
+    },
+    analyzeSpectrum: runSpectrum,
+    analyzeRow,
+    deleteRow,
+    compareRow: async (row) => {
+      ui.spectrum.open = true;
+      ui.spectrum.view = "map";
+      ui.spectrum.error = "";
+      await runCompare(
+        {
+          hash: row.hash,
+          mixSongId: row.mix_song_id,
+          albumAudioId: row.album_audio_id,
+          albumId: row.album_id,
+          title: row.title,
+          artist: row.artist,
+          album: row.album,
+          duration: row.duration,
+        },
+        row.fp,
+      );
+    },
+    openRowDelete(row) {
+      ui.rowDelete.row = row;
+      ui.rowDelete.removeFile = false;
+      ui.rowDelete.error = "";
+      ui.rowDelete.busy = false;
+      ui.rowDelete.open = true;
+    },
+  };
+}
