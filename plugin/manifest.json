@@ -1,0 +1,22 @@
+{
+  "id": "echo-download-manager",
+  "name": "下载管理 + 音质核验",
+  "version": "1.0.2",
+  "description": "多音质下载管理、批量下载、指纹去重与失效重下；音质核验（自算 FFT 频谱、同曲多版本对比）",
+  "author": "Leondanxi",
+  "icon": "icon.svg",
+  "main": "index.js",
+  "style": "style.css",
+  "capabilities": {
+    "kugouApi": true,
+    "localFiles": true,
+    "downloads": true,
+    "sqlite": true,
+    "process": true,
+    "audioSource": true,
+    "kugouVerification": true
+  },
+  "requires": {
+    "echoMusicVersion": ">=2.3.2-beta.10"
+  }
+}
