@@ -1,0 +1,14 @@
+node_modules/
+dist-plugin/
+.tools/
+*.zip
+*.raw
+*.log
+.priv-*/
+.DS_Store
+Thumbs.db
+.env
+.env.*
+
+# 本地发布脚本（含 token 提示，不进仓库）
+publish.local.*
