@@ -1,0 +1,16 @@
+{
+  "name": "Leondanxi 插件源",
+  "homepage": "https://github.com/Leondanxi/echomusic-download-manager",
+  "plugins": [
+    {
+      "id": "echo-download-manager",
+      "name": "下载管理 + 音质核验",
+      "description": "按账号可用音质下载并管理本地音乐库；核验文件真实规格——解码后自己算 FFT，给出频谱图、分频段能量与同曲多版本同轴对比。",
+      "author": "Leondanxi",
+      "path": "plugin",
+      "repo": "https://github.com/Leondanxi/echomusic-download-manager",
+      "homepage": "https://github.com/Leondanxi/echomusic-download-manager",
+      "tags": ["download", "audio", "spectrum", "quality", "flac"]
+    }
+  ]
+}
