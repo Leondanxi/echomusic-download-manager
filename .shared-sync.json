@@ -1,0 +1,10 @@
+{
+  "note": "两个插件共用的核心模块，必须逐字节一致（按 LF 归一化比较）；改一处要两边同改并更新本清单：npm run shared:write",
+  "files": {
+    "src/audioheader.js": "00f4e8687adedf9b564821501cc41cdbf53d886175e912ce1d7e548f2fe8ef41",
+    "src/decode.js": "019ac63926f6c4607dc16d43e4a42149a0e563837555ddddbcb3a82f46b11c15",
+    "src/dsp.js": "5eb55ea6a1bb106319f2dbd22712b54ba9b9610cb08f41be38318ecfffc0aa43",
+    "src/render.js": "e1e7607f656e3422119d29d49f8d206543690e921dcc03008187ffe228147ffb",
+    "src/screening.js": "fd27cfea2dbffda36d3c2c5046003c483c5f3b6b250703d4081b3884178f334c"
+  }
+}
